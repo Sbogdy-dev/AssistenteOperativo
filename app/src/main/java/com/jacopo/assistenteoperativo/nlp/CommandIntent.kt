@@ -6,8 +6,13 @@ package com.jacopo.assistenteoperativo.nlp
 enum class IntentType {
     SALUTO,
     DIAGNOSTICA,
+    DIAGNOSTICA_AVANZATA,
     APRI_APP,
     APRI_IMPOSTAZIONI,
+    TORCIA,
+    VOLUME,
+    CERCA_FILE,
+    ORA,
     SCONOSCIUTO
 }
 

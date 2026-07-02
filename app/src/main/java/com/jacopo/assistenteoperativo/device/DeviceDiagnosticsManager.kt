@@ -15,7 +15,10 @@ data class DiagnosticsMetrics(
     val availableRamGb: Double,
     val totalRamGb: Double,
     val availableStorageGb: Double,
-    val totalStorageGb: Double
+    val totalStorageGb: Double,
+    val isGpsEnabled: Boolean,
+    val hasAccelerometer: Boolean,
+    val isProximitySensorActive: Boolean
 )
 
 /**
@@ -32,8 +35,26 @@ class DeviceDiagnosticsManager(private val context: Context) {
             availableRamGb = getAvailableRam(),
             totalRamGb = getTotalRam(),
             availableStorageGb = getAvailableStorage(),
-            totalStorageGb = getTotalStorage()
+            totalStorageGb = getTotalStorage(),
+            isGpsEnabled = isGpsEnabled(),
+            hasAccelerometer = hasAccelerometer(),
+            isProximitySensorActive = hasProximitySensor()
         )
+    }
+
+    private fun isGpsEnabled(): Boolean {
+        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+        return locationManager?.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) ?: false
+    }
+
+    private fun hasAccelerometer(): Boolean {
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+        return sensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) != null
+    }
+
+    private fun hasProximitySensor(): Boolean {
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+        return sensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY) != null
     }
 
     /**

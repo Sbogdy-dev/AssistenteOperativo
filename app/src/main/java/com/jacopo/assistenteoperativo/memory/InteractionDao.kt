@@ -1,27 +1,20 @@
-package com.jacopo.assistenteoperativo.memory
+package com.jacopo.assistenteoperativo
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface InteractionDao {
 
-    /**
-     * Salva una nuova interazione nel database.
-     */
-    @Insert
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertInteraction(interaction: InteractionEntity)
 
-    /**
-     * Recupera le ultime 50 interazioni ordinate dalla più recente.
-     */
-    @Query("SELECT * FROM cronologia_interazioni ORDER BY timestamp DESC LIMIT 50")
-    suspend fun getAllHistory(): List<InteractionEntity>
+    @Query("SELECT * FROM interactions ORDER BY timestamp DESC")
+    fun getAllInteractions(): Flow<List<InteractionEntity>>
 
-    /**
-     * Cancella l'intera cronologia.
-     */
-    @Query("DELETE FROM cronologia_interazioni")
-    suspend fun clearHistory()
+    @Query("DELETE FROM interactions")
+    suspend fun deleteAllInteractions()
 }

@@ -1,4 +1,4 @@
-package com.jacopo.assistenteoperativo.memory
+package com.jacopo.assistenteoperativo
 
 import android.content.Context
 import androidx.room.Database
@@ -14,16 +14,15 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
-        /**
-         * Restituisce l'istanza unica (Singleton) del database, creandola se necessario.
-         */
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "assistente_operativo_db"
-                ).build()
+                )
+                .fallbackToDestructiveMigration()
+                .build()
                 INSTANCE = instance
                 instance
             }

@@ -1,16 +1,13 @@
-package com.jacopo.assistenteoperativo.memory
+package com.jacopo.assistenteoperativo
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-/**
- * Rappresenta una riga all'interno della tabella "cronologia_interazioni".
- */
-@Entity(tableName = "cronologia_interazioni")
+@Entity(tableName = "interactions")
 data class InteractionEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val timestamp: Long,
-    val comandoUtente: String,
-    val rispostaAssistente: String,
-    val intentoRiconosciuto: String
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val command: String,
+    val response: String,
+    val timestamp: Long = System.currentTimeMillis()
 )
