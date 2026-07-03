@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.jacopo.assistenteoperativo.memory.InteractionDao
+import com.jacopo.assistenteoperativo.memory.InteractionEntity
 
-@Database(entities = [InteractionEntity::class], version = 1, exportSchema = false)
+@Database(entities = [InteractionEntity::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun interactionDao(): InteractionDao

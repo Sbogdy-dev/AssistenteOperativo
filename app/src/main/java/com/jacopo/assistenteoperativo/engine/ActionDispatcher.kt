@@ -2,6 +2,7 @@ package com.jacopo.assistenteoperativo.engine
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
@@ -10,6 +11,7 @@ import com.jacopo.assistenteoperativo.device.FileManager
 import com.jacopo.assistenteoperativo.device.SettingsManager
 import com.jacopo.assistenteoperativo.nlp.CommandIntent
 import com.jacopo.assistenteoperativo.nlp.IntentType
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 /**
@@ -18,15 +20,29 @@ import java.util.Locale
 class ActionDispatcher(private val context: Context, private val settingsManager: SettingsManager) {
     private val fileManager = FileManager(context)
 
-    fun dispatch(intent: CommandIntent): String {
+    suspend fun dispatch(intent: CommandIntent): String {
         return when (intent.type) {
             IntentType.APRI_APP -> {
-                val target = intent.arguments["target"] ?: ""
-                if (settingsManager.safetyLockEnabled && (target.contains("banca") || target.contains("wallet"))) {
-                    "Accesso negato: Blocco di sicurezza attivo per applicazioni sensibili."
+                val targets = intent.arguments["target"] ?: ""
+                // Gestione Multi-App: Separa i nomi se divisi da virgola o " e "
+                val appList = if (targets.contains(",")) {
+                    targets.split(",").map { it.trim() }
+                } else if (targets.contains(" e ")) {
+                    targets.split(" e ").map { it.trim() }
                 } else {
-                    openApplication(target)
+                    listOf(targets)
                 }
+
+                val results = mutableListOf<String>()
+                for (app in appList) {
+                    if (settingsManager.safetyLockEnabled && (app.contains("banca") || app.contains("wallet"))) {
+                        results.add("Accesso negato a $app: Blocco di sicurezza attivo.")
+                    } else {
+                        results.add(openApplication(app))
+                    }
+                    if (appList.size > 1) delay(1000) // Pausa tra le aperture
+                }
+                results.joinToString("\n")
             }
             IntentType.APRI_IMPOSTAZIONI -> openSettings()
             IntentType.TORCIA -> toggleFlashlight(intent.arguments["action"] ?: "ON")
@@ -110,15 +126,22 @@ class ActionDispatcher(private val context: Context, private val settingsManager
             // ALGORITMO DI RICERCA UNIVERSALE: Cerca qualsiasi app installata sul telefono
             else -> {
                 val pm = context.packageManager
-                // Grazie al nuovo permesso, questo elenco ora conterrà il 100% delle tue app
                 val installedApps = pm.getInstalledApplications(0)
                 var foundPackage: String? = null
                 var officialAppName = target
 
+                // Scorciatoia per "telefono" o "tastierino"
+                if (appName == "telefono" || appName == "tastierino" || appName == "dialer") {
+                    val dialIntent = Intent(Intent.ACTION_DIAL).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(dialIntent)
+                    return "Apertura del tastierino numerico."
+                }
+
                 for (app in installedApps) {
                     val label = pm.getApplicationLabel(app).toString().lowercase(Locale.getDefault())
 
-                    // Controllo intelligente: corrispondenza se il nome detto è contenuto nel nome dell'app o viceversa
                     if (label.isNotEmpty() && (label.contains(appName) || appName.contains(label))) {
                         foundPackage = app.packageName
                         officialAppName = pm.getApplicationLabel(app).toString()

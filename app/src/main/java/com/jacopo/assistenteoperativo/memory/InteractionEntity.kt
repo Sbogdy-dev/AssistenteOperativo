@@ -1,4 +1,4 @@
-package com.jacopo.assistenteoperativo
+package com.jacopo.assistenteoperativo.memory
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
@@ -9,5 +9,7 @@ data class InteractionEntity(
     val id: Long = 0,
     val command: String,
     val response: String,
+    val category: String = "SYSTEM",
+    val isPinned: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
 )

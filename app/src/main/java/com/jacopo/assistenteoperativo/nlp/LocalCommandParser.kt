@@ -61,6 +61,18 @@ class LocalCommandParser : CommandParser {
     }
 
     /**
+     * Determina la categoria per il salvataggio nel database.
+     */
+    fun determineCategory(intent: CommandIntent): String {
+        return when (intent.type) {
+            IntentType.DIAGNOSTICA, IntentType.DIAGNOSTICA_AVANZATA -> "DIAGNOSTIC"
+            IntentType.APRI_APP -> "TASK"
+            IntentType.TORCIA, IntentType.VOLUME, IntentType.ORA -> "SYSTEM"
+            else -> "SYSTEM"
+        }
+    }
+
+    /**
      * Suggerisce azioni basate sul contesto (Requirement 11).
      */
     fun getProactiveSuggestions(lastCommand: String, metrics: com.jacopo.assistenteoperativo.device.DiagnosticsMetrics?): List<String> {

@@ -1,4 +1,4 @@
-package com.jacopo.assistenteoperativo
+package com.jacopo.assistenteoperativo.memory
 
 import androidx.room.Dao
 import androidx.room.Insert

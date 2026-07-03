@@ -10,6 +10,9 @@ import com.jacopo.assistenteoperativo.nlp.IntentType
 class RoutineManager(private val actionDispatcher: ActionDispatcher) {
 
     private val routines = mapOf(
+        "emergenza" to listOf(
+            CommandIntent(IntentType.APRI_APP, "apri telefono", mapOf("target" to "telefono"))
+        ),
         "modalità casa" to listOf(
             CommandIntent(IntentType.VOLUME, "alza volume", mapOf("action" to "UP")),
             CommandIntent(IntentType.APRI_APP, "apri browser", mapOf("target" to "browser"))
@@ -17,13 +20,6 @@ class RoutineManager(private val actionDispatcher: ActionDispatcher) {
         "modalità lavoro" to listOf(
             CommandIntent(IntentType.VOLUME, "abbassa volume", mapOf("action" to "DOWN")),
             CommandIntent(IntentType.APRI_IMPOSTAZIONI, "apri impostazioni")
-        ),
-        "emergenza" to listOf(
-            CommandIntent(IntentType.TORCIA, "accendi torcia", mapOf("action" to "ON")),
-            CommandIntent(IntentType.VOLUME, "volume massimo", mapOf("action" to "UP"))
-        ),
-        "fine emergenza" to listOf(
-            CommandIntent(IntentType.TORCIA, "spegni torcia", mapOf("action" to "OFF"))
         )
     )
 
@@ -31,7 +27,7 @@ class RoutineManager(private val actionDispatcher: ActionDispatcher) {
      * Verifica se il testo corrisponde a una routine e la esegue.
      * Ritorna il feedback aggregato o null se non è una routine.
      */
-    fun executeRoutineIfMatch(text: String): String? {
+    suspend fun executeRoutineIfMatch(text: String): String? {
         val normalizedText = text.lowercase().trim()
         val routineIntents = routines[normalizedText] ?: return null
 

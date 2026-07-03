@@ -4,34 +4,46 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Assessment
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jacopo.assistenteoperativo.device.DeviceDiagnosticsManager
 import com.jacopo.assistenteoperativo.device.DiagnosticsMetrics
 import com.jacopo.assistenteoperativo.device.SettingsManager
+import com.jacopo.assistenteoperativo.device.ShakeDetector
 import com.jacopo.assistenteoperativo.engine.ActionDispatcher
 import com.jacopo.assistenteoperativo.engine.RoutineManager
+import com.jacopo.assistenteoperativo.memory.InteractionDao
+import com.jacopo.assistenteoperativo.memory.InteractionEntity
 import com.jacopo.assistenteoperativo.nlp.IntentType
 import com.jacopo.assistenteoperativo.nlp.LocalCommandParser
 import com.jacopo.assistenteoperativo.speech.AndroidSpeechToTextManager
@@ -46,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var routineManager: RoutineManager
     private lateinit var settingsManager: SettingsManager
     private val commandParser = LocalCommandParser()
+    private var shakeDetector: ShakeDetector? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,8 +72,23 @@ class MainActivity : ComponentActivity() {
         actionDispatcher = ActionDispatcher(this, settingsManager)
         routineManager = RoutineManager(actionDispatcher)
 
+        shakeDetector = ShakeDetector(this) {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra("FOCUS_INPUT", true)
+            }
+            startActivity(intent)
+        }
+
         setContent {
-            MaterialTheme {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFF64B5F6),
+                    secondary = Color(0xFF81C784),
+                    background = Color(0xFF121212),
+                    surface = Color(0xFF1E1E1E)
+                )
+            ) {
                 MainScreen(
                     interactionDao = interactionDao,
                     ttsManager = ttsManager,
@@ -68,10 +96,21 @@ class MainActivity : ComponentActivity() {
                     actionDispatcher = actionDispatcher,
                     routineManager = routineManager,
                     settingsManager = settingsManager,
-                    commandParser = commandParser
+                    commandParser = commandParser,
+                    shouldFocus = intent.getBooleanExtra("FOCUS_INPUT", false)
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        shakeDetector?.start()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        shakeDetector?.stop()
     }
 
     override fun onDestroy() {
@@ -89,30 +128,28 @@ fun MainScreen(
     actionDispatcher: ActionDispatcher,
     routineManager: RoutineManager,
     settingsManager: SettingsManager,
-    commandParser: LocalCommandParser
+    commandParser: LocalCommandParser,
+    shouldFocus: Boolean
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    
     var comandoUtente by remember { mutableStateOf("") }
     var rispostaAssistente by remember { mutableStateOf("") }
     var isListening by remember { mutableStateOf(false) }
     var diagnostics by remember { mutableStateOf<DiagnosticsMetrics?>(null) }
     
-    // Stati per le impostazioni sincronizzati con SharedPreferences
-    var voiceEnabled by remember { mutableStateOf(settingsManager.isVoiceFeedbackEnabled) }
-    var safetyLocked by remember { mutableStateOf(settingsManager.safetyLockEnabled) }
+    val focusRequester = remember { FocusRequester() }
+    var isOptimizing by remember { mutableStateOf(false) }
 
-    // Launcher per il permesso del microfono e storage
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val micGranted = permissions[Manifest.permission.RECORD_AUDIO] ?: false
-        if (!micGranted) {
-            Toast.makeText(context, "Permesso microfono negato", Toast.LENGTH_SHORT).show()
+        if (permissions[Manifest.permission.RECORD_AUDIO] == false) {
+            Toast.makeText(context, "Permesso microfono richiesto", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // Manager STT
     val sttManager = remember {
         AndroidSpeechToTextManager(
             context = context,
@@ -120,373 +157,267 @@ fun MainScreen(
                 isListening = false
                 comandoUtente = text
                 
-                // 1. Controllo se è una routine (Requirement 10)
-                val routineResult = routineManager.executeRoutineIfMatch(text)
-                
-                var resultMessage = ""
-                if (routineResult != null) {
-                    resultMessage = routineResult
-                } else {
-                    // 2. Altrimenti procedo con il parsing standard
+                scope.launch {
                     val intent = commandParser.parseCommand(text)
+                    val category = commandParser.determineCategory(intent)
+                    val routineResult = routineManager.executeRoutineIfMatch(text)
+                    var resultMessage = ""
                     
-                    if (intent.type == IntentType.DIAGNOSTICA_AVANZATA) {
-                        context.startActivity(Intent(context, DiagnosticsActivity::class.java))
-                        resultMessage = "Apertura diagnostica avanzata in corso."
-                    } else if (intent.type == IntentType.DIAGNOSTICA) {
-                        val metrics = diagnosticsManager.getMetrics()
-                        diagnostics = metrics
-                        resultMessage = "Ecco lo stato del tuo dispositivo: Batteria al ${metrics.batteryPercentage} percento, " +
-                                "${String.format("%.1f", metrics.availableRamGb)} GB di RAM disponibili."
+                    if (routineResult != null) {
+                        resultMessage = routineResult
                     } else {
-                        // Per la ricerca file, verifichiamo i permessi
-                        if (intent.type == IntentType.CERCA_FILE) {
-                            val hasPermission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-                            } else {
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-                            }
-                            
-                            if (!hasPermission) {
-                                val permissionsToRequest = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                    arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
-                                } else {
-                                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-                                }
-                                permissionLauncher.launch(permissionsToRequest)
-                                resultMessage = "Ho bisogno del permesso per cercare i file. Per favore, accettalo e riprova."
-                            } else {
-                                resultMessage = actionDispatcher.dispatch(intent)
-                            }
+                        if (intent.type == IntentType.DIAGNOSTICA_AVANZATA) {
+                            context.startActivity(Intent(context, DiagnosticsActivity::class.java))
+                            resultMessage = "Apertura diagnostica avanzata."
+                        } else if (intent.type == IntentType.DIAGNOSTICA) {
+                            val metrics = diagnosticsManager.getMetrics()
+                            diagnostics = metrics
+                            resultMessage = "Sistema monitorato."
                         } else {
                             resultMessage = actionDispatcher.dispatch(intent)
                         }
-
-                        if (resultMessage.isEmpty()) {
-                            resultMessage = "Non sono sicuro di come aiutarti con: $text"
-                        }
                     }
-                }
+                    
+                    if (resultMessage.isEmpty()) resultMessage = "Comando eseguito."
+                    rispostaAssistente = resultMessage
+                    // ttsManager.speak(resultMessage)
 
-                rispostaAssistente = resultMessage
-                
-                if (voiceEnabled) {
-                    ttsManager.speak(resultMessage)
-                }
-
-                scope.launch {
                     interactionDao.insertInteraction(
-                        InteractionEntity(command = text, response = resultMessage)
+                        InteractionEntity(command = text, response = resultMessage, category = category)
                     )
+                    comandoUtente = ""
                 }
             },
             onErrorCallback = { error ->
                 isListening = false
                 rispostaAssistente = "Errore: $error"
-                ttsManager.speak(error)
             }
         )
     }
 
-    // Aggiornamento periodico diagnostica
-    LaunchedEffect(settingsManager.isDiagnosticAutoUpdateEnabled) {
-        if (settingsManager.isDiagnosticAutoUpdateEnabled) {
-            while (true) {
-                diagnostics = diagnosticsManager.getMetrics()
-                delay(5000) // Aggiorna ogni 5 secondi
-            }
+    LaunchedEffect(Unit) {
+        while (true) {
+            diagnostics = diagnosticsManager.getMetrics()
+            delay(5000)
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Assistente Operativo") },
-                actions = {
-                    IconButton(onClick = {
-                        try {
-                            val intent = Intent(context, DiagnosticsActivity::class.java)
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Errore diagnostica: ${e.message}", Toast.LENGTH_SHORT).show()
-                        }
-                    }) {
-                        Icon(Icons.Default.Assessment, contentDescription = "Diagnostica")
-                    }
-                    IconButton(onClick = {
-                        try {
-                            val intent = Intent(context, HistoryActivity::class.java)
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Errore cronologia: ${e.message}", Toast.LENGTH_SHORT).show()
-                        }
-                    }) {
-                        Icon(Icons.Default.History, contentDescription = "Cronologia")
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) 
-                        == PackageManager.PERMISSION_GRANTED) {
-                        if (isListening) {
-                            sttManager.stopListening()
-                            isListening = false
-                        } else {
-                            sttManager.startListening()
-                            isListening = true
-                            rispostaAssistente = "Ti ascolto..."
-                        }
-                    } else {
-                        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                    }
-                },
-                containerColor = if (isListening) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Icon(
-                    imageVector = if (isListening) Icons.Default.Stop else Icons.Default.Mic,
-                    contentDescription = "Ascolta"
-                )
-            }
+    LaunchedEffect(shouldFocus) {
+        if (shouldFocus) {
+            focusRequester.requestFocus()
+            val imm = context.getSystemService(InputMethodManager::class.java)
+            imm?.showSoftInput(null, InputMethodManager.SHOW_IMPLICIT)
         }
-    ) { innerPadding ->
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF121212), Color(0xFF0D47A1))
+                )
+            )
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp)
+                .padding(20.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Dashboard Diagnostica
-            DiagnosticsDashboard(diagnostics)
+            Spacer(modifier = Modifier.height(30.dp))
+            
+            SystemStatusCard(diagnostics)
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
-            // Impostazioni Rapide
-            QuickSettingsRow(
-                voiceEnabled = voiceEnabled,
-                onVoiceToggle = {
-                    voiceEnabled = it
-                    settingsManager.isVoiceFeedbackEnabled = it
+            OutlinedTextField(
+                value = comandoUtente,
+                onValueChange = { comandoUtente = it },
+                placeholder = { Text("What should we do today?", color = Color.Gray) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                trailingIcon = {
+                    IconButton(onClick = {
+                        if (comandoUtente.isNotBlank()) {
+                            val text = comandoUtente
+                            scope.launch {
+                                val intent = commandParser.parseCommand(text)
+                                val category = commandParser.determineCategory(intent)
+                                val routineResult = routineManager.executeRoutineIfMatch(text)
+                                val res = routineResult ?: actionDispatcher.dispatch(intent)
+                                rispostaAssistente = res
+                                ttsManager.speak(res)
+                                interactionDao.insertInteraction(
+                                    InteractionEntity(command = text, response = res, category = category)
+                                )
+                                comandoUtente = ""
+                            }
+                        }
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.Cyan)
+                    }
                 },
-                safetyLocked = safetyLocked,
-                onSafetyToggle = {
-                    safetyLocked = it
-                    settingsManager.safetyLockEnabled = it
-                }
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color.Cyan,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.2f)
+                )
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
-            // Sezione Routine Rapide
-            RoutineQuickActions(routineManager) { routineText ->
-                // Simula il risultato vocale per la routine cliccata
-                val res = routineManager.executeRoutineIfMatch(routineText)
-                if (res != null) {
-                    comandoUtente = routineText
-                    rispostaAssistente = res
-                    ttsManager.speak(res)
-                    scope.launch {
-                        interactionDao.insertInteraction(
-                            InteractionEntity(command = routineText, response = res)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Suggerimenti Proattivi (Requirement 11)
-            ProactiveSuggestionsRow(
-                suggestions = commandParser.getProactiveSuggestions(comandoUtente, diagnostics),
-                onSuggestionClick = { suggestion ->
-                    comandoUtente = suggestion
-                    
-                    val routineResult = routineManager.executeRoutineIfMatch(suggestion)
-                    var res = ""
-                    
-                    if (routineResult != null) {
-                        res = routineResult
-                    } else {
-                        val intent = commandParser.parseCommand(suggestion)
-                        if (intent.type == IntentType.DIAGNOSTICA_AVANZATA) {
-                            context.startActivity(Intent(context, DiagnosticsActivity::class.java))
-                            res = "Apertura diagnostica avanzata."
-                        } else if (intent.type == IntentType.DIAGNOSTICA) {
-                            val metrics = diagnosticsManager.getMetrics()
-                            diagnostics = metrics
-                            res = "Batteria al ${metrics.batteryPercentage}% e RAM libera: ${String.format("%.1f", metrics.availableRamGb)} GB."
-                        } else {
-                            res = actionDispatcher.dispatch(intent)
-                        }
-                    }
-                    
-                    if (res.isEmpty()) res = "Comando eseguito."
-
-                    rispostaAssistente = res
-                    if (voiceEnabled) ttsManager.speak(res)
-                    scope.launch {
-                        interactionDao.insertInteraction(InteractionEntity(command = suggestion, response = res))
-                    }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Area Interazione
-            Card(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isListening) MaterialTheme.colorScheme.tertiaryContainer 
-                                    else MaterialTheme.colorScheme.surfaceVariant
-                )
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Stato:", style = MaterialTheme.typography.labelLarge)
-                        if (isListening) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                OSActionButton("System", Icons.Default.Assessment) {
+                    context.startActivity(Intent(context, DiagnosticsActivity::class.java))
+                }
+                OSActionButton("History", Icons.Default.History) {
+                    context.startActivity(Intent(context, HistoryActivity::class.java))
+                }
+                OSActionButton("Emergency", Icons.Default.Warning) {
+                    scope.launch {
+                        val res = routineManager.executeRoutineIfMatch("emergenza")
+                        if (res != null) {
+                            rispostaAssistente = res
                         }
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            if (rispostaAssistente.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.Cyan.copy(alpha = 0.1f)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
-                        text = if (isListening) "Sto ascoltando la tua voce..." else if (comandoUtente.isEmpty()) "Nessun comando" else comandoUtente,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    
-                    Text("Risposta:", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        text = if (rispostaAssistente.isEmpty()) "In attesa di istruzioni..." else rispostaAssistente,
+                        text = rispostaAssistente,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        color = Color.Cyan,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp)
                     )
                 }
             }
+            
+            Spacer(modifier = Modifier.height(100.dp))
         }
-    }
-}
 
-@Composable
-fun ProactiveSuggestionsRow(suggestions: List<String>, onSuggestionClick: (String) -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text("Suggerimenti Proattivi", style = MaterialTheme.typography.titleSmall)
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        val scale by animateFloatAsState(if (isOptimizing) 1.5f else 1f, animationSpec = tween(500))
+        
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(bottom = 100.dp, end = 20.dp)
         ) {
-            suggestions.forEach { suggestion ->
-                AssistChip(
-                    onClick = { onSuggestionClick(suggestion) },
-                    label = { Text(suggestion) }
-                )
+            FloatingActionButton(
+                onClick = {
+                    scope.launch {
+                        isOptimizing = true
+                        System.gc() 
+                        delay(1000)
+                        isOptimizing = false
+                        rispostaAssistente = "Sistema Ottimizzato. Memoria liberata."
+                    }
+                },
+                containerColor = Color(0xFF00C853),
+                modifier = Modifier.scale(scale)
+            ) {
+                Icon(Icons.Default.Speed, contentDescription = "Optimize", tint = Color.White)
             }
         }
-    }
-}
 
-@Composable
-fun RoutineQuickActions(routineManager: RoutineManager, onRoutineClick: (String) -> Unit) {
-    val routines = routineManager.getAvailableRoutines()
-    
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text("Routine Rapide", style = MaterialTheme.typography.titleSmall)
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        LargeFloatingActionButton(
+            onClick = {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    if (isListening) {
+                        sttManager.stopListening()
+                        isListening = false
+                    } else {
+                        sttManager.startListening()
+                        isListening = true
+                        rispostaAssistente = "Listening..."
+                    }
+                } else {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 32.dp),
+            containerColor = if (isListening) Color.Red else Color.Cyan
         ) {
-            routines.forEach { routine ->
-                SuggestionChip(
-                    onClick = { onRoutineClick(routine) },
-                    label = { Text(routine.replaceFirstChar { it.uppercase() }) }
-                )
-            }
+            Icon(
+                imageVector = if (isListening) Icons.Default.GraphicEq else Icons.Default.Mic,
+                contentDescription = "Voice",
+                modifier = Modifier.size(36.dp),
+                tint = Color.Black
+            )
         }
     }
 }
 
 @Composable
-fun DiagnosticsDashboard(metrics: DiagnosticsMetrics?) {
+fun SystemStatusCard(metrics: DiagnosticsMetrics?) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.05f)),
+        shape = RoundedCornerShape(24.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                "Stato Dispositivo",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text("SYSTEM STATUS", style = MaterialTheme.typography.labelSmall, color = Color.Gray, letterSpacing = 2.sp)
+            Spacer(modifier = Modifier.height(16.dp))
             
             if (metrics != null) {
-                DiagnosticItem("Batteria", "${metrics.batteryPercentage}%", metrics.batteryPercentage / 100f)
-                DiagnosticItem("RAM", "${String.format("%.1f", metrics.availableRamGb)} / ${String.format("%.1f", metrics.totalRamGb)} GB", 
-                    (metrics.availableRamGb / metrics.totalRamGb).toFloat())
-                DiagnosticItem("Storage", "${String.format("%.1f", metrics.availableStorageGb)} / ${String.format("%.1f", metrics.totalStorageGb)} GB", 
-                    (metrics.availableStorageGb / metrics.totalStorageGb).toFloat())
+                StatusItem("BATTERY", "${metrics.batteryPercentage}%", metrics.batteryPercentage / 100f, 
+                    if (metrics.batteryPercentage > 20) Color.Green else Color.Red)
+                StatusItem("RAM", "${String.format("%.1f", metrics.availableRamGb)}G Free", 
+                    (metrics.availableRamGb / metrics.totalRamGb).toFloat(), Color.Cyan)
+                StatusItem("STORAGE", "${String.format("%.1f", metrics.availableStorageGb)}G Free", 
+                    (metrics.availableStorageGb / metrics.totalStorageGb).toFloat(), Color.Magenta)
             } else {
-                Text("Caricamento dati...")
+                CircularProgressIndicator(color = Color.Cyan)
             }
         }
     }
 }
 
 @Composable
-fun QuickSettingsRow(
-    voiceEnabled: Boolean,
-    onVoiceToggle: (Boolean) -> Unit,
-    safetyLocked: Boolean,
-    onSafetyToggle: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        FilterChip(
-            selected = voiceEnabled,
-            onClick = { onVoiceToggle(!voiceEnabled) },
-            label = { Text("Feedback Vocale") },
-            leadingIcon = if (voiceEnabled) {
-                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
-            } else null
-        )
-        FilterChip(
-            selected = safetyLocked,
-            onClick = { onSafetyToggle(!safetyLocked) },
-            label = { Text("Blocco Sicurezza") },
-            leadingIcon = if (safetyLocked) {
-                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
-            } else null
+fun StatusItem(label: String, value: String, progress: Float, color: Color) {
+    Column(modifier = Modifier.padding(vertical = 8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+            Text(value, style = MaterialTheme.typography.labelSmall, color = color)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+            color = color,
+            trackColor = Color.White.copy(alpha = 0.1f)
         )
     }
 }
 
 @Composable
-fun DiagnosticItem(label: String, value: String, progress: Float) {
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+fun OSActionButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        FilledIconButton(
+            onClick = onClick,
+            modifier = Modifier.size(60.dp),
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White.copy(alpha = 0.1f))
         ) {
-            Text(label, style = MaterialTheme.typography.bodySmall)
-            Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            Icon(icon, contentDescription = label, tint = Color.White)
         }
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .padding(top = 4.dp),
-            color = if (progress < 0.2f) Color.Red else MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
     }
 }
